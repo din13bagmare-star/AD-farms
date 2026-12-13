@@ -1713,11 +1713,11 @@
         <div class="form-row">
           <div>
             <label>Batch / Tray ID</label>
-            <input type="text" id="bname" placeholder="e.g. B18T1">
+            <input type="text" id="bname" placeholder="e.g. B26(T2T3)" oninput="updateBatchCapacityHint(); runSettingSimulation();">
           </div>
           <div>
-            <label>Eggs Set (Max 102)</label>
-            <input type="number" id="eggsSet" max="102" min="1" oninput="updateDefaultLeftoverPreview(); runSettingSimulation();">
+            <label id="eggsSetLabel">Eggs Set (102/Tray)</label>
+            <input type="number" id="eggsSet" max="510" min="1" oninput="updateDefaultLeftoverPreview(); runSettingSimulation();">
           </div>
         </div>
 
@@ -2300,6 +2300,8 @@
   const FLOCK_BASELINE_BREEDERS = 150;
   const FLOCK_BASELINE_GROWERS = 125;
   const DEFAULT_MONTHLY_LABOR = 10000;
+  const TRAY_CAPACITY = 102;
+  const MAX_SETTER_TRAYS = 5;
 
   /* LOGO UPLOAD & DISPLAY ENGINE */
   function checkAndLockLogo() {
@@ -2423,6 +2425,43 @@
   function saveOperatorsConfig() {
     localStorage.setItem("ad_farms_operators_registry", JSON.stringify(operators));
     if (db) db.collection("config").doc("operators").set(operators).catch(() => {});
+  }
+
+  /* MULTI-TRAY CAPACITY & OCCUPANCY RESOLVER */
+  function getBatchTrayList(batchName) {
+    const upper = (batchName || "").toUpperCase();
+    const matched = ["T1", "T2", "T3", "T4", "T5"].filter(t => upper.includes(t));
+    return matched;
+  }
+
+  function getBatchMaxCapacity(batchName, eggCount) {
+    const trays = getBatchTrayList(batchName);
+    if (trays.length > 0) {
+      return trays.length * TRAY_CAPACITY;
+    }
+    const inferredTrays = Math.max(1, Math.min(MAX_SETTER_TRAYS, Math.ceil((parseInt(eggCount, 10) || 1) / TRAY_CAPACITY)));
+    return inferredTrays * TRAY_CAPACITY;
+  }
+
+  function getBatchTrayOccupancyCount(b) {
+    const trays = getBatchTrayList(b.name);
+    if (trays.length > 0) return trays.length;
+    return Math.max(1, Math.min(MAX_SETTER_TRAYS, Math.ceil((parseInt(b.eggs, 10) || 1) / TRAY_CAPACITY)));
+  }
+
+  function updateBatchCapacityHint() {
+    const name = document.getElementById('bname').value;
+    const eggsInput = document.getElementById('eggsSet');
+    const lbl = document.getElementById('eggsSetLabel');
+    const trays = getBatchTrayList(name);
+    if (trays.length > 0) {
+      const cap = trays.length * TRAY_CAPACITY;
+      if (lbl) lbl.innerText = `Eggs Set (Max ${cap} • ${trays.length} Tray${trays.length > 1 ? 's' : ''})`;
+      if (eggsInput) eggsInput.max = cap;
+    } else {
+      if (lbl) lbl.innerText = `Eggs Set (102/Tray)`;
+      if (eggsInput) eggsInput.max = MAX_SETTER_TRAYS * TRAY_CAPACITY;
+    }
   }
 
   /* HARDWARE BINDING & AUTHENTICATION */
@@ -2596,7 +2635,7 @@
     localStorage.setItem("ad_farms_local_audit_history", JSON.stringify(auditHistory));
   }
 
-  /* AUTOMATIC DATA HEALING (FIXES PAST AMIT SAVE RECORD SO CHICKS RESTORE & EGGS DEDUCT) */
+  /* AUTOMATIC DATA HEALING */
   function autoHealLedgerRecords() {
     let touched = false;
     ledger.forEach(l => {
@@ -2995,7 +3034,7 @@
     return !audited;
   }
 
-  /* HARDWARE TRAY STATUS MATRIX (T1-T5 BUSY VS FREE) */
+  /* HARDWARE TRAY STATUS MATRIX (T1-T5 BUSY VS FREE, SUPPORTS MULTI-TRAY BATCHES LIKE B26(T2T3)) */
   function getHardwareTrayStatus() {
     const allTrays = ["T1", "T2", "T3", "T4", "T5"];
     const trayMap = {
@@ -3010,7 +3049,7 @@
     batches.forEach(b => {
       if (!isBatchActiveDirect(b)) return;
       const stage = getBatchStageInfo(b);
-      const nameUpper = (b.name || "").toUpperCase();
+      const explicitTrays = getBatchTrayList(b.name);
 
       if (b.inHatcher || stage.inActiveLockdown || stage.isOverduePull) {
         hatcherBatch = {
@@ -3018,18 +3057,17 @@
           elapsedHours: Math.round(stage.elapsedHours)
         };
       } else {
-        let matched = false;
-        allTrays.forEach(t => {
-          if (nameUpper.includes(t)) {
+        if (explicitTrays.length > 0) {
+          explicitTrays.forEach(t => {
             trayMap[t] = { status: "Busy", batchName: b.name };
-            matched = true;
-          }
-        });
-        if (!matched) {
+          });
+        } else {
+          const neededSlots = getBatchTrayOccupancyCount(b);
+          let assigned = 0;
           for (let t of allTrays) {
-            if (trayMap[t].status === "Empty") {
+            if (trayMap[t].status === "Empty" && assigned < neededSlots) {
               trayMap[t] = { status: "Busy", batchName: b.name };
-              break;
+              assigned++;
             }
           }
         }
@@ -3184,33 +3222,41 @@
     }
   }
 
-  /* BIDIRECTIONAL SIMULATION WITH 6 PM PULL / 7 PM SHIFT TURNAROUND */
+  /* BIDIRECTIONAL SIMULATION WITH MULTI-TRAY SUPPORT & 6 PM PULL / 7 PM SHIFT TURNAROUND */
   function runSettingSimulation() {
+    const batchName = document.getElementById('bname').value.trim();
     const sDate = document.getElementById('sdate').value || getTodayISO();
     const sTime = document.getElementById('stime').value || "19:00";
     const eggCount = parseInt(document.getElementById('eggsSet').value, 10) || 0;
+    const editDocId = document.getElementById('editDocId').value;
     const outputEl = document.getElementById('settingSimulationOutput');
     if (!outputEl) return;
 
     const prop = computeBatchTimePhysics(sDate, sTime);
+    const maxCap = getBatchMaxCapacity(batchName, eggCount);
+    const proposedTraysCount = getBatchTrayOccupancyCount({ name: batchName, eggs: eggCount });
     let blockers = [];
     let turnarounds = [];
     let warnings = [];
 
-    let activeOnProposedDate = 0;
+    if (eggCount > maxCap) {
+      blockers.push(`Tray Capacity Exceeded: "${batchName || 'Batch'}" max capacity is ${maxCap} eggs (${TRAY_CAPACITY} per tray).`);
+    }
+
+    let occupiedTraySlotsOnDate = 0;
     batches.forEach(b => {
-      if (!isBatchActiveDirect(b)) return;
+      if (b.id === editDocId || !isBatchActiveDirect(b)) return;
       const bPhys = computeBatchTimePhysics(b.startDate || b.rawDate, b.setTime);
       if (prop.startMs >= bPhys.startMs && prop.startMs < bPhys.pullD21CompletedMs) {
-        if (!b.inHatcher) activeOnProposedDate++;
+        if (!b.inHatcher) occupiedTraySlotsOnDate += getBatchTrayOccupancyCount(b);
       }
     });
-    if (activeOnProposedDate >= 5) {
-      warnings.push(`⚠️ Rack Full: All 5 Setter Trays (T1–T5) projected occupied on ${formatDisplayDate(prop.d1ISO)}.`);
+    if ((occupiedTraySlotsOnDate + proposedTraysCount) > MAX_SETTER_TRAYS) {
+      warnings.push(`⚠️ Rack Capacity Warning: ${occupiedTraySlotsOnDate + proposedTraysCount}/${MAX_SETTER_TRAYS} Setter Trays (T1–T5) projected occupied on ${formatDisplayDate(prop.d1ISO)}.`);
     }
 
     batches.forEach(b => {
-      if (!isBatchActiveDirect(b)) return;
+      if (b.id === editDocId || !isBatchActiveDirect(b)) return;
       const bStage = getBatchStageInfo(b);
       const bPhys = bStage.physics;
 
@@ -3265,7 +3311,7 @@
       outputEl.innerHTML = `
         <div style="font-weight:900; color:var(--emerald); font-size:0.86rem; margin-bottom:4px;">✅ SCHEDULE CLEAR — SAFE TO SET</div>
         <div style="font-size:0.76rem; line-height:1.45; color:var(--text-primary);">
-          &bull; Setting: <b>${formatDisplayDate(prop.d1ISO)}</b> (${eggCount} eggs)<br>
+          &bull; Setting: <b>${formatDisplayDate(prop.d1ISO)}</b> (<b>${eggCount} eggs</b> across <b>${proposedTraysCount} tray${proposedTraysCount > 1 ? 's' : ''}</b>)<br>
           &bull; Candling Window: <b>Day 14 (D13–D15 Band)</b> (${formatDisplayDate(addDaysToISO(prop.d14ISO, -1))} to ${formatDisplayDate(addDaysToISO(prop.d14ISO, 1))})<br>
           &bull; H1 Shift (Lockdown): <b>${formatDisplayDateTime(prop.shiftD18CompletedMs)}</b><br>
           &bull; Harvest Pull: <b>${formatDisplayDateTime(prop.pullD21CompletedMs)}</b>
@@ -3287,7 +3333,7 @@
       const propPhys = computeBatchTimePhysics(candidateDateISO, "19:00");
 
       let isBlocked = false;
-      let activeSettersOnDate = 0;
+      let activeSetterSlotsOnDate = 0;
       let assignedTrays = new Set();
       let hasTurnaround = false;
       let turnaroundDetail = "";
@@ -3309,11 +3355,8 @@
 
         if (propPhys.startMs >= bPhys.startMs && propPhys.startMs < bPhys.pullD21CompletedMs) {
           if (!b.inHatcher) {
-            activeSettersOnDate++;
-            const nameUpper = (b.name || "").toUpperCase();
-            ["T1", "T2", "T3", "T4", "T5"].forEach(t => {
-              if (nameUpper.includes(t)) assignedTrays.add(t);
-            });
+            activeSetterSlotsOnDate += getBatchTrayOccupancyCount(b);
+            getBatchTrayList(b.name).forEach(t => assignedTrays.add(t));
           }
         }
 
@@ -3330,7 +3373,7 @@
         }
       }
 
-      if (!isBlocked && activeSettersOnDate < 5) {
+      if (!isBlocked && activeSetterSlotsOnDate < MAX_SETTER_TRAYS) {
         const freeTrays = ["T1", "T2", "T3", "T4", "T5"].filter(t => !assignedTrays.has(t));
         const suggestedTray = freeTrays.length > 0 ? freeTrays[0] : "T1";
 
@@ -3576,9 +3619,9 @@
 
     const inv = calculateCurrentInventoryStock();
     document.getElementById('inventoryEggsDisplay').innerText = inv;
-    document.getElementById('setterCard').style.setProperty('--progress-pct', Math.min(100, Math.round((inv / 102) * 100)) + '%');
-    const needed = Math.max(0, 102 - inv);
-    document.getElementById('trayProgressSub').innerText = `${inv} / 102 Tray Filled (${needed} needed)`;
+    document.getElementById('setterCard').style.setProperty('--progress-pct', Math.min(100, Math.round((inv / TRAY_CAPACITY) * 100)) + '%');
+    const needed = Math.max(0, TRAY_CAPACITY - inv);
+    document.getElementById('trayProgressSub').innerText = `${inv} / ${TRAY_CAPACITY} Tray Filled (${needed} needed)`;
   }
 
   /* OPEN QUICK LOG MODAL */
@@ -3588,8 +3631,11 @@
     const btns = document.querySelectorAll('#quickLogModal .sub-tab-btn');
     
     const curStock = calculateCurrentInventoryStock();
-    document.getElementById('eggsSet').value = Math.min(102, curStock);
-    updateDefaultLeftoverPreview();
+    if (!document.getElementById('editDocId').value) {
+      document.getElementById('eggsSet').value = Math.min(MAX_SETTER_TRAYS * TRAY_CAPACITY, curStock);
+      updateBatchCapacityHint();
+      updateDefaultLeftoverPreview();
+    }
     
     const predictions = predictNextSafeSettingDate();
     const chipBtn = document.getElementById('quickPredictionChipBtn');
@@ -3675,10 +3721,18 @@
     }
   });
 
-  /* SAVE BATCH WITH SAFETY GATEKEEPER & DOUBLE-TAP GUARD */
+  /* SAVE BATCH WITH MULTI-TRAY CAPACITY & SAFETY GATEKEEPER */
   function saveBatch() {
     const btn = document.getElementById('submitBtn');
     if (btn.disabled) return;
+
+    const name = document.getElementById('bname').value.trim() || "Tray";
+    const rawEggs = parseInt(document.getElementById('eggsSet').value, 10) || 0;
+    const maxAllowed = getBatchMaxCapacity(name, rawEggs);
+    if (rawEggs <= 0) return alert("Enter valid egg count.");
+    if (rawEggs > maxAllowed) {
+      return alert(`Capacity limit exceeded: "${name}" allows up to ${maxAllowed} eggs (${TRAY_CAPACITY} per tray).`);
+    }
 
     const simBox = document.getElementById('settingSimulationOutput');
     if (simBox && simBox.classList.contains('sim-danger')) {
@@ -3686,13 +3740,11 @@
       if (!proceed) return;
     }
 
-    const name = document.getElementById('bname').value.trim() || "Tray";
-    const eggs = Math.min(102, parseInt(document.getElementById('eggsSet').value, 10) || 0);
+    const eggs = rawEggs;
     const dateInput = document.getElementById('sdate').value || getTodayISO();
     const timeInput = document.getElementById('stime').value || "19:00";
     const leftoverVal = document.getElementById('batchLeftoverOverride').value;
     const editDocId = document.getElementById('editDocId').value;
-    if (eggs <= 0) return alert("Enter valid egg count.");
 
     btn.disabled = true;
 
@@ -3819,6 +3871,7 @@
     document.getElementById('editDocId').value = ""; document.getElementById('submitBtn').innerText = "Set Batch";
     document.getElementById('cancelBtn').style.display = "none"; document.getElementById('settingSimulationOutput').style.display = "none";
     document.getElementById('submitBtn').disabled = false;
+    updateBatchCapacityHint();
   }
 
   let editingColId = null;
@@ -4345,6 +4398,7 @@
     document.getElementById('editDocId').value = b.id;
     document.getElementById('submitBtn').innerText = "Update Batch";
     document.getElementById('cancelBtn').style.display = "block";
+    updateBatchCapacityHint();
     openQuickLogModal('quickBatch'); runSettingSimulation();
   }
 
