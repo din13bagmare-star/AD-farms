@@ -1483,6 +1483,10 @@
           <span class="hw-label">HATCHER (H1)</span>
           <span id="heroHatcherMap" class="hw-value">Checking...</span>
         </div>
+        <div class="hw-row" style="cursor:pointer;" onclick="openEditCenterModal()">
+          <span class="hw-label">BROODERS (B1–B3)</span>
+          <span id="heroBrooderMap" class="hw-value">Checking...</span>
+        </div>
       </div>
     </div>
 
@@ -1782,12 +1786,21 @@
           </div>
           <div>
             <label>Flock Category</label>
-            <select id="mortCategory">
+            <select id="mortCategory" onchange="toggleMortBrooderRow()">
               <option value="Chicks">Chicks (&lt;45D)</option>
               <option value="Growers">Growers (≥45D)</option>
               <option value="Breeders">Breeders</option>
             </select>
           </div>
+        </div>
+        <div id="mortBrooderRow" style="margin-bottom: 11px;">
+          <label>Brooder Unit (If in Brooder)</label>
+          <select id="mortBrooderSelect">
+            <option value="">Unspecified / Floor Pen</option>
+            <option value="B1">Brooder 1</option>
+            <option value="B2">Brooder 2</option>
+            <option value="B3">Brooder 3</option>
+          </select>
         </div>
         <div style="margin-bottom: 11px;">
           <label>Birds Lost (Count)</label>
@@ -1991,6 +2004,30 @@
     </div>
   </div>
 
+  <!-- 3B. HATCH HARVEST & BROODER ASSIGNMENT MODAL -->
+  <div id="hatchBrooderModal" class="modal-overlay" onclick="closeHatchBrooderModal(event)">
+    <div class="modal-box" style="max-width: 400px;">
+      <h3>
+        <span>🐥 Hatch Pull &amp; Brooder Shift</span>
+        <button class="modal-close" onclick="closeHatchBrooderModal()">✕</button>
+      </h3>
+      <input type="hidden" id="hatchBatchId">
+      <div id="hatchBatchTitle" style="font-weight:900; font-size:0.95rem; margin-bottom:10px; color:var(--text-primary);"></div>
+      
+      <div style="margin-bottom: 11px;">
+        <label>Live Chicks Pulled</label>
+        <input type="number" id="hatchChicksInput" min="0" placeholder="Enter live chicks count">
+      </div>
+
+      <div style="margin-bottom: 14px;">
+        <label>Assign to Brooder Unit (14–20 Days)</label>
+        <select id="hatchBrooderSelect"></select>
+      </div>
+
+      <button class="btn-submit" style="background:var(--emerald);" onclick="confirmHatchAndBrooderAssign()">Save Harvest &amp; Assign Brooder</button>
+    </div>
+  </div>
+
   <!-- 4. DATE DETAILS MODAL -->
   <div id="dateModal" class="modal-overlay" onclick="closeDateDetails(event)">
     <div class="modal-box">
@@ -2059,8 +2096,8 @@
         <div style="display:flex; align-items:center; gap:10px;">
           <span style="font-size:1.2rem;">✏️</span>
           <div>
-            <div style="font-weight:900; font-size:0.88rem;">Edit Center &amp; Batch Restore</div>
-            <div style="font-size:0.72rem; color:var(--text-tertiary);">Modify logs or retrieve archived batches</div>
+            <div style="font-weight:900; font-size:0.88rem;">Edit Center, Brooders &amp; Batch Restore</div>
+            <div style="font-size:0.72rem; color:var(--text-tertiary);">Merge/shift brooder batches or edit logs</div>
           </div>
         </div>
         <span>▶</span>
@@ -2125,13 +2162,33 @@
     </div>
   </div>
 
-  <!-- 7. EDIT CENTER MODAL (WITH ARCHIVED BATCH RESTORE) -->
+  <!-- 7. EDIT CENTER MODAL (WITH BROODER MERGE/SHIFT & ARCHIVED BATCH RESTORE) -->
   <div id="editCenterModal" class="modal-overlay" onclick="closeEditCenterModal(event)">
     <div class="modal-box">
       <h3>
-        <span>✏️ Edit Center &amp; Batch Recovery</span>
+        <span>✏️ Edit Center &amp; Brooders</span>
         <button class="modal-close" onclick="closeEditCenterModal()">✕</button>
       </h3>
+
+      <!-- BROODER MANAGEMENT (MOVE / MERGE / SHIFT OUT) -->
+      <div class="card" style="padding:12px; margin-bottom:10px; border-left: 4px solid var(--amber);">
+        <label style="color:var(--amber);">🐥 Brooder Transfer / Merge (B1–B3 • 14–20D)</label>
+        <select id="brooderBatchSelect" style="margin-bottom:8px;"></select>
+        <div class="form-row" style="margin-bottom: 8px;">
+          <div>
+            <label>Destination / Action</label>
+            <select id="brooderTargetSelect">
+              <option value="B1">Move / Merge ➔ Brooder 1</option>
+              <option value="B2">Move / Merge ➔ Brooder 2</option>
+              <option value="B3">Move / Merge ➔ Brooder 3</option>
+              <option value="SHIFT_OUT">✓ Shift Out to Floor Pen (Free Brooder)</option>
+            </select>
+          </div>
+          <div style="display:flex; align-items:flex-end;">
+            <button class="btn-submit" style="background:var(--amber); margin-top:0; min-height:44px; font-size:0.82rem;" onclick="executeBrooderAction()">Apply Move</button>
+          </div>
+        </div>
+      </div>
 
       <div class="card" style="padding:12px; margin-bottom:10px;">
         <label>Edit or Restore Batch Tray</label>
@@ -2302,6 +2359,8 @@
   const DEFAULT_MONTHLY_LABOR = 10000;
   const TRAY_CAPACITY = 102;
   const MAX_SETTER_TRAYS = 5;
+  const BROODER_SHIFT_READY_DAYS = 14;
+  const BROODER_MAX_DAYS = 20;
 
   /* LOGO UPLOAD & DISPLAY ENGINE */
   function checkAndLockLogo() {
@@ -2430,8 +2489,7 @@
   /* MULTI-TRAY CAPACITY & OCCUPANCY RESOLVER */
   function getBatchTrayList(batchName) {
     const upper = (batchName || "").toUpperCase();
-    const matched = ["T1", "T2", "T3", "T4", "T5"].filter(t => upper.includes(t));
-    return matched;
+    return ["T1", "T2", "T3", "T4", "T5"].filter(t => upper.includes(t));
   }
 
   function getBatchMaxCapacity(batchName, eggCount) {
@@ -2694,7 +2752,7 @@
     }, () => updateNetworkBadge(false));
     db.collection("mortality").onSnapshot(s => {
       let c = []; s.forEach(d => c.push({ id: d.id, ...d.data(), reason: d.data().reason || "-" }));
-      if (c.length) { mortality = c; syncToLocalStorage(); renderMortality(); renderLiveMetrics(); }
+      if (c.length) { mortality = c; syncToLocalStorage(); renderMortality(); renderLiveMetrics(); renderCommandCenter(); }
       updateNetworkBadge(true);
     }, () => updateNetworkBadge(false));
     db.collection("ledger").onSnapshot(s => {
@@ -2854,6 +2912,72 @@
       promotion45DMs: promo45Ms,
       promotion45DISO: dateToISO(new Date(promo45Ms))
     };
+  }
+
+  /* 3-BROODER STATUS & 14-20 DAY OCCUPANCY ENGINE (B1, B2, B3) */
+  function getActiveBrooderBatches() {
+    const nowMs = Date.now();
+    const MS_DAY = 86400000;
+    const active = [];
+
+    batches.forEach(b => {
+      if (!b.brooderId || b.brooderShiftedOut) return;
+      const rawC = b.chicksHatched ?? b.chicks ?? b.hatched;
+      if (rawC === null || rawC === undefined || rawC === "" || rawC === "Running") return;
+      const initialChicks = parseInt(rawC, 10) || 0;
+      if (initialChicks <= 0) return;
+
+      const brooderStartMs = b.brooderAssignedAtMs || getSafeMs(b.pullD21Date) || getSafeMs(b.pullDate) || nowMs;
+      const brooderStartISO = dateToISO(new Date(brooderStartMs));
+      const ageDays = Math.max(0, Math.floor((nowMs - brooderStartMs) / MS_DAY));
+
+      // Auto-release after 21 days if not manually shifted out
+      if (ageDays > BROODER_MAX_DAYS) return;
+
+      // Deduct chick mortality logged specifically for this brooder since assignment
+      let brooderDead = 0;
+      mortality.forEach(m => {
+        if ((m.category === "Chicks" || !m.category) && m.brooderId === b.brooderId) {
+          const mISO = toNormalizedISO(m.date);
+          if (mISO && mISO >= brooderStartISO) {
+            brooderDead += (parseInt(m.dead, 10) || 0);
+          }
+        }
+      });
+
+      const liveCount = Math.max(0, initialChicks - brooderDead);
+      active.push({
+        batch: b,
+        brooderId: b.brooderId,
+        initialChicks: initialChicks,
+        liveCount: liveCount,
+        ageDays: ageDays,
+        isShiftReady: ageDays >= BROODER_SHIFT_READY_DAYS
+      });
+    });
+
+    return active;
+  }
+
+  function getBrooderUnitSummary() {
+    const activeList = getActiveBrooderBatches();
+    const units = {
+      B1: { id: "B1", label: "Brooder 1", batches: [], totalChicks: 0, maxAge: 0, anyShiftReady: false },
+      B2: { id: "B2", label: "Brooder 2", batches: [], totalChicks: 0, maxAge: 0, anyShiftReady: false },
+      B3: { id: "B3", label: "Brooder 3", batches: [], totalChicks: 0, maxAge: 0, anyShiftReady: false }
+    };
+
+    activeList.forEach(item => {
+      const u = units[item.brooderId];
+      if (u) {
+        u.batches.push(item);
+        u.totalChicks += item.liveCount;
+        if (item.ageDays > u.maxAge) u.maxAge = item.ageDays;
+        if (item.isShiftReady) u.anyShiftReady = true;
+      }
+    });
+
+    return { units, activeList };
   }
 
   /* DYNAMIC CANDLING RESOLVER (DAYS 13-15 BIOLOGICAL BAND vs ACTIVE LOCKDOWN) */
@@ -3113,7 +3237,6 @@
       }
     });
 
-    // Only show actionable tasks/reminders due today (Sales & Dispatches are handled by Partner Notification Banner)
     const todayLedgerItems = ledger.filter(l => 
       toNormalizedISO(l.date) === todayISO && 
       ["Treatment", "Maint", "Note"].includes(l.category)
@@ -3169,6 +3292,22 @@
       `;
     });
 
+    // Brooder 14-20 Day Shift-Out Alert
+    const brooderSummary = getBrooderUnitSummary();
+    brooderSummary.activeList.forEach(item => {
+      if (item.isShiftReady) {
+        pointsHtml += `
+          <div class="action-point-item point-hatch" style="cursor:pointer;" onclick="openEditCenterModal()">
+            <span class="point-icon">🏠</span>
+            <div class="point-content">
+              <span class="point-tag tag-shift">BROODER SHIFT-OUT (14–20D)</span>
+              <div style="font-weight:900; color:var(--amber);">Brooder ${item.brooderId.replace('B','')}: ${item.batch.name} (${item.liveCount} chicks, Day ${item.ageDays}) ready to move to floor pen</div>
+            </div>
+          </div>
+        `;
+      }
+    });
+
     todayLedgerItems.forEach(item => {
       let icon = "📌", label = "NOTE / TASK", borderStyle = "border-left: 4px solid var(--violet); background: rgba(124, 58, 237, 0.06);";
       if (item.category === "Treatment") {
@@ -3199,6 +3338,7 @@
     const hw = getHardwareTrayStatus();
     const setterLabel = document.getElementById('heroSetterMap');
     const hatcherLabel = document.getElementById('heroHatcherMap');
+    const brooderLabel = document.getElementById('heroBrooderMap');
 
     if (setterLabel) {
       if (hw.emptyTrays.length === 0) {
@@ -3218,6 +3358,23 @@
       } else {
         hatcherLabel.style.color = "var(--emerald)";
         hatcherLabel.innerText = "🟢 Free / Vacant";
+      }
+    }
+
+    if (brooderLabel) {
+      const u = brooderSummary.units;
+      if (brooderSummary.activeList.length === 0) {
+        brooderLabel.style.color = "var(--emerald)";
+        brooderLabel.innerText = "🟢 All Vacant (B1–B3 Free)";
+      } else {
+        const partsStr = ["B1", "B2", "B3"].map(k => {
+          const unit = u[k];
+          if (unit.batches.length === 0) return `${k}: Free`;
+          const names = unit.batches.map(x => x.batch.name).join('+');
+          return `${k}: ${unit.totalChicks} (${names})`;
+        }).join(" • ");
+        brooderLabel.style.color = "var(--brand)";
+        brooderLabel.innerText = partsStr;
       }
     }
   }
@@ -3420,7 +3577,7 @@
     return { avg: (sum / 30).toFixed(1), activeDays: daysWithEggs };
   }
 
-  /* RECONCILED FLOCK HEADCOUNT (ZERO-LEAK COHORT GRADUATION) */
+  /* RECONCILED FLOCK HEADCOUNT (45-DAY BIOLOGICAL BENCHMARK) */
   function calculateReconciledFlock() {
     const nowMs = Date.now();
     const MS_45D = 45 * 86400000;
@@ -3684,6 +3841,13 @@
     document.getElementById('mortDate').value = today;
     document.getElementById('ledgerDate').value = today;
     toggleLedgerDynamicFields();
+    toggleMortBrooderRow();
+  }
+
+  function toggleMortBrooderRow() {
+    const cat = document.getElementById('mortCategory').value;
+    const row = document.getElementById('mortBrooderRow');
+    if (row) row.style.display = (cat === "Chicks") ? "block" : "none";
   }
 
   function toggleFeedActionLayout() {
@@ -3761,6 +3925,9 @@
       pullD21TimestampMs: phys.pullD21CompletedMs, growerPromotionDate: phys.promotion45DISO,
       rawDate: toNormalizedISO(dateInput), inHatcher: old ? old.inHatcher : false,
       forceActive: old ? (old.forceActive || false) : false,
+      brooderId: old ? (old.brooderId || null) : null,
+      brooderAssignedAtMs: old ? (old.brooderAssignedAtMs || null) : null,
+      brooderShiftedOut: old ? (old.brooderShiftedOut || false) : false,
       leftoverAfterBatch: leftoverVal !== "" ? parseInt(leftoverVal, 10) : null,
       candlingD14Cleared: old ? (old.candlingD14Cleared || 0) : 0,
       chicksHatched: old ? old.chicksHatched : null, hatchRate: old ? old.hatchRate : null,
@@ -3804,18 +3971,82 @@
     if (db) db.collection("batches").doc(id).update({ inHatcher: b.inHatcher, lastModifiedBy: b.lastModifiedBy, lastModifiedAt: b.lastModifiedAt }).catch(() => {});
   }
 
+  /* HATCH HARVEST & BROODER ASSIGNMENT MODAL */
   function recordHatchResult(id) {
     const b = batches.find(x => x.id === id); if (!b) return;
-    const val = prompt(`Enter live chicks pulled for "${b.name}":`, b.chicksHatched !== null ? b.chicksHatched : "");
-    if (val === null) return;
-    b.chicksHatched = parseInt(val, 10) || 0;
+    document.getElementById('hatchBatchId').value = b.id;
+    document.getElementById('hatchBatchTitle').innerText = `Batch: ${b.name} (${b.eggs} eggs set)`;
+    document.getElementById('hatchChicksInput').value = (b.chicksHatched !== null && b.chicksHatched !== undefined && b.chicksHatched !== "Running") ? b.chicksHatched : "";
+
+    const sel = document.getElementById('hatchBrooderSelect');
+    sel.innerHTML = "";
+    const brooderSummary = getBrooderUnitSummary().units;
+    ["B1", "B2", "B3"].forEach(k => {
+      const u = brooderSummary[k];
+      let desc = `${u.label} (Vacant)`;
+      if (u.batches.length > 0) {
+        const activeDetails = u.batches.map(x => `${x.batch.name}: ${x.liveCount} chicks, Day ${x.ageDays}`).join('; ');
+        desc = `${u.label} (${activeDetails})`;
+      }
+      sel.add(new Option(desc, k));
+    });
+    sel.add(new Option("Direct / Floor Pen (No Brooder)", ""));
+    if (b.brooderId) sel.value = b.brooderId;
+
+    document.getElementById('hatchBrooderModal').style.display = "flex";
+  }
+
+  function closeHatchBrooderModal(e) {
+    if (!e || e.target.id === "hatchBrooderModal" || e.target.classList.contains("modal-close")) {
+      document.getElementById('hatchBrooderModal').style.display = "none";
+    }
+  }
+
+  function confirmHatchAndBrooderAssign() {
+    const id = document.getElementById('hatchBatchId').value;
+    const b = batches.find(x => x.id === id); if (!b) return;
+    const rawVal = document.getElementById('hatchChicksInput').value;
+    if (rawVal === "" || isNaN(parseInt(rawVal, 10))) return alert("Enter live chicks pulled.");
+
+    const chicksCount = parseInt(rawVal, 10) || 0;
+    const chosenBrooder = document.getElementById('hatchBrooderSelect').value || null;
+
+    b.chicksHatched = chicksCount;
     b.hatchRate = calculateHatchOfFertile(b.chicksHatched, b.eggs, b.candlingD14Cleared || 0);
     b.inHatcher = false;
     b.forceActive = false;
-    b.lastModifiedBy = getBoundOperatorName(); b.lastModifiedAt = Date.now();
-    recordModificationAudit(b.createdBy, "Hatch Harvest", `Chicks pulled: ${b.chicksHatched} for ${b.name}`);
-    syncToLocalStorage(); renderBatches(); renderMortality(); renderLiveMetrics(); renderCommandCenter();
-    if (db) db.collection("batches").doc(id).update({ chicksHatched: b.chicksHatched, hatchRate: b.hatchRate, inHatcher: false, forceActive: false, lastModifiedBy: b.lastModifiedBy, lastModifiedAt: b.lastModifiedAt }).catch(() => {});
+    b.brooderId = chosenBrooder;
+    b.brooderAssignedAtMs = chosenBrooder ? Date.now() : null;
+    b.brooderShiftedOut = false;
+    b.lastModifiedBy = getBoundOperatorName();
+    b.lastModifiedAt = Date.now();
+
+    const brooderTag = chosenBrooder ? ` ➔ ${chosenBrooder.replace('B', 'Brooder ')}` : '';
+    recordModificationAudit(b.createdBy, "Hatch Harvest", `Chicks pulled: ${b.chicksHatched} for ${b.name}${brooderTag}`);
+    if (chosenBrooder) {
+      broadcastPartnerAlert("Brooder Shift", `🐥 Pulled <b>${b.chicksHatched} chicks</b> from <b>${b.name}</b> ➔ Assigned to <b>Brooder ${chosenBrooder.replace('B', '')}</b>.`);
+    }
+
+    syncToLocalStorage();
+    renderBatches();
+    renderMortality();
+    renderLiveMetrics();
+    renderCommandCenter();
+    document.getElementById('hatchBrooderModal').style.display = "none";
+
+    if (db) {
+      db.collection("batches").doc(id).update({
+        chicksHatched: b.chicksHatched,
+        hatchRate: b.hatchRate,
+        inHatcher: false,
+        forceActive: false,
+        brooderId: b.brooderId,
+        brooderAssignedAtMs: b.brooderAssignedAtMs,
+        brooderShiftedOut: false,
+        lastModifiedBy: b.lastModifiedBy,
+        lastModifiedAt: b.lastModifiedAt
+      }).catch(() => {});
+    }
   }
 
   function buildBatchCardHtml(b, isArchived) {
@@ -3827,10 +4058,11 @@
     const rate = calculateHatchOfFertile(b.chicksHatched, initial, c14);
     const rateText = rate !== null ? `<b style="color:var(--emerald);">${rate}% (Fertile)</b>` : `<span style="color:var(--brand); font-weight:bold;">Running</span>`;
     const chickCount = (b.chicksHatched !== null && b.chicksHatched !== undefined && b.chicksHatched !== "" && b.chicksHatched !== "Running") ? `<b>${b.chicksHatched}</b> chicks` : `<span style="color:var(--text-secondary);">${fertile} Fertile</span>`;
+    const brooderBadge = (b.brooderId && !b.brooderShiftedOut) ? `<span style="font-size:0.68rem; font-weight:900; color:var(--amber); margin-left:6px;">[Brooder ${b.brooderId.replace('B', '')}]</span>` : '';
     return `
       <div class="batch-card ${isArchived ? 'archived' : ''}">
         <div class="batch-card-header">
-          <div><span class="batch-title">${b.name}</span><div style="font-size:0.72rem; color:var(--text-tertiary);">Set: <b>${formatDisplayDateTime(stage.physics.startMs)}</b></div></div>
+          <div><span class="batch-title">${b.name}${brooderBadge}</span><div style="font-size:0.72rem; color:var(--text-tertiary);">Set: <b>${formatDisplayDateTime(stage.physics.startMs)}</b></div></div>
           <span class="batch-eggs">${fertile} Fertile / ${initial} Set</span>
         </div>
         <div class="batch-dates-grid">
@@ -3936,6 +4168,7 @@
 
     const dVal = toNormalizedISO(document.getElementById('mortDate').value || getTodayISO());
     const cat = document.getElementById('mortCategory').value;
+    const brooderId = (cat === "Chicks") ? (document.getElementById('mortBrooderSelect').value || null) : null;
     const cnt = parseInt(document.getElementById('mortCount').value, 10);
     const reas = document.getElementById('mortReason').value.trim() || "Unspecified";
     if (isNaN(cnt) || cnt <= 0) return alert("Enter valid loss count.");
@@ -3952,6 +4185,7 @@
           ...old, 
           date: dVal, 
           category: cat, 
+          brooderId: brooderId,
           dead: cnt, 
           reason: reas, 
           lastModifiedBy: author, 
@@ -3965,6 +4199,7 @@
         id: "mort_" + Date.now(), 
         date: dVal, 
         category: cat, 
+        brooderId: brooderId,
         dead: cnt, 
         reason: reas, 
         createdBy: author, 
@@ -3972,15 +4207,17 @@
       };
       mortality.unshift(entry);
 
+      const bTag = brooderId ? ` in <b>Brooder ${brooderId.replace('B', '')}</b>` : '';
       broadcastPartnerAlert(
         "Mortality", 
-        `🚨 Loss logged: <b>${cnt} ${cat}</b> on ${formatDisplayDate(dVal)} (Reason: ${reas})`
+        `🚨 Loss logged: <b>${cnt} ${cat}</b>${bTag} on ${formatDisplayDate(dVal)} (Reason: ${reas})`
       );
     }
 
     syncToLocalStorage(); 
     renderMortality(); 
     renderLiveMetrics(); 
+    renderCommandCenter();
     closeQuickLogModal();
     btn.disabled = false;
     if (db && entry) db.collection("mortality").doc(entry.id).set(entry).catch(() => {});
@@ -3988,9 +4225,12 @@
 
   function resetMortForm() {
     document.getElementById('mortCount').value = ""; document.getElementById('mortReason').value = "";
-    document.getElementById('mortDate').value = getTodayISO(); editingMortId = null;
+    document.getElementById('mortDate').value = getTodayISO();
+    document.getElementById('mortBrooderSelect').value = "";
+    editingMortId = null;
     document.getElementById('mortSubmitBtn').innerText = "Log Loss"; document.getElementById('mortCancelBtn').style.display = "none";
     document.getElementById('mortSubmitBtn').disabled = false;
+    toggleMortBrooderRow();
   }
 
   function switchMortalityView(sec, btn) {
@@ -4014,7 +4254,8 @@
     const btn = document.getElementById('loadMoreMortBtn');
     if (btn) { btn.style.display = flt.length > 20 ? "block" : "none"; btn.innerText = showAllMort ? "⬆ Show Recent 20 Only" : `⬇ Show All (${flt.length})`; }
     list.forEach(m => {
-      tb.innerHTML += `<tr><td><b>${formatDisplayDate(m.date)}</b></td><td>${m.category || 'Chicks'}</td><td style="color:var(--crimson); font-weight:900;">${m.dead}</td><td style="text-align:left;">${m.reason || '-'}</td></tr>`;
+      const bInfo = m.brooderId ? ` (${m.brooderId})` : '';
+      tb.innerHTML += `<tr><td><b>${formatDisplayDate(m.date)}</b></td><td>${(m.category || 'Chicks') + bInfo}</td><td style="color:var(--crimson); font-weight:900;">${m.dead}</td><td style="text-align:left;">${m.reason || '-'}</td></tr>`;
     });
   }
 
@@ -4306,7 +4547,10 @@
       if (dateISO === p.d1ISO) html += `<div class="event-item" style="border-left:4px solid var(--brand);"><b>SETTING:</b> ${b.name} (${b.eggs} eggs)</div>`;
       if (dateISO === candlingInfo.scheduledISO) html += `<div class="event-item" style="border-left:4px solid var(--violet);"><b>CANDLING INSPECTION:</b> ${candlingInfo.label} ${candlingInfo.note ? `<br><small style="color:var(--amber); font-weight:800;">${candlingInfo.note}</small>` : ''}</div>`;
       if (dateISO === p.shiftD18ISO) html += `<div class="event-item" style="border-left:4px solid var(--amber);"><b>SHIFT H1:</b> ${b.name}</div>`;
-      if (dateISO === p.pullD21ISO) html += `<div class="event-item" style="border-left:4px solid var(--emerald);"><b>PULL DAY:</b> ${b.name} (${b.chicksHatched || 0} chicks)</div>`;
+      if (dateISO === p.pullD21ISO) {
+        const bText = b.brooderId ? ` ➔ Brooder ${b.brooderId.replace('B', '')}` : '';
+        html += `<div class="event-item" style="border-left:4px solid var(--emerald);"><b>PULL DAY:</b> ${b.name} (${b.chicksHatched || 0} chicks${bText})</div>`;
+      }
     });
     const col = collections.find(c => toNormalizedISO(c.date) === dateISO);
     if (col) html += `<div class="event-item" style="border-left:4px solid var(--text-secondary);"><b>Pickings:</b> Intact: ${col.total} | Broken: ${col.broken || 0}</div>`;
@@ -4319,25 +4563,91 @@
 
   function closeDateDetails(e) { if (!e || e.target.id === "dateModal" || e.target.classList.contains("modal-close")) document.getElementById('dateModal').style.display = "none"; }
 
-  /* EDIT, BATCH RESTORE & DELETE CENTERS */
+  /* EDIT, BROODER MERGE/SHIFT, BATCH RESTORE & DELETE CENTERS */
   function openEditCenterModal() {
     closeSettingsModal();
+
+    // Populate Brooder Transfer / Merge Dropdown
+    const brSel = document.getElementById('brooderBatchSelect');
+    if (brSel) {
+      brSel.innerHTML = "";
+      const brooderBatches = getActiveBrooderBatches();
+      if (brooderBatches.length === 0) {
+        brSel.add(new Option("No batches currently inside Brooders B1–B3", ""));
+      } else {
+        brooderBatches.forEach(item => {
+          const readyTag = item.isShiftReady ? " • Shift Ready" : "";
+          brSel.add(new Option(`[${item.brooderId}] ${item.batch.name} — ${item.liveCount} chicks (Day ${item.ageDays}${readyTag})`, item.batch.id));
+        });
+      }
+    }
+
     const cSel = document.getElementById('editColSelect'); cSel.innerHTML = "";
     [...collections].sort((a,b)=>toNormalizedISO(b.date).localeCompare(toNormalizedISO(a.date))).forEach(c => cSel.add(new Option(`${formatDisplayDate(c.date)} — ${c.total} eggs`, c.id)));
     
     const bSel = document.getElementById('editBatchSelect'); bSel.innerHTML = "";
     [...batches].sort((a,b)=>toNormalizedISO(b.startDate||b.rawDate).localeCompare(toNormalizedISO(a.startDate||a.rawDate))).forEach(b => {
-      const statusTag = isBatchActiveDirect(b) ? "ONGOING" : "ARCHIVED";
+      const statusTag = isBatchActiveDirect(b) ? "ONGOING" : (b.brooderId && !b.brooderShiftedOut ? `BROODER ${b.brooderId.replace('B','')}` : "ARCHIVED");
       bSel.add(new Option(`[${statusTag}] ${formatDisplayDate(b.startDate||b.rawDate)} — ${b.name}`, b.id));
     });
 
     const mSel = document.getElementById('editMortSelect'); mSel.innerHTML = "";
-    [...mortality].sort((a,b)=>toNormalizedISO(b.date).localeCompare(toNormalizedISO(a.date))).forEach(m => mSel.add(new Option(`${formatDisplayDate(m.date)} — ${m.category}: ${m.dead} dead`, m.id)));
+    [...mortality].sort((a,b)=>toNormalizedISO(b.date).localeCompare(toNormalizedISO(a.date))).forEach(m => cSel && mSel.add(new Option(`${formatDisplayDate(m.date)} — ${m.category}: ${m.dead} dead`, m.id)));
     
     const lSel = document.getElementById('editLedgerSelect'); lSel.innerHTML = "";
     [...ledger].sort((a,b)=>toNormalizedISO(b.date).localeCompare(toNormalizedISO(a.date))).forEach(l => lSel.add(new Option(`${formatDisplayDate(l.date)} — ${l.category}: ${getSafeLedgerDescription(l)}`, l.id)));
     
     document.getElementById('editCenterModal').style.display = "flex";
+  }
+
+  function executeBrooderAction() {
+    const id = document.getElementById('brooderBatchSelect').value;
+    if (!id) return alert("No active brooder batch selected.");
+    const b = batches.find(x => x.id === id);
+    if (!b) return;
+
+    const action = document.getElementById('brooderTargetSelect').value;
+    const oldBrooder = b.brooderId || "None";
+
+    if (action === "SHIFT_OUT") {
+      if (!confirm(`Shift "${b.name}" out of Brooder ${oldBrooder.replace('B', '')} to floor pen?`)) return;
+      b.brooderShiftedOut = true;
+      b.lastModifiedBy = getBoundOperatorName();
+      b.lastModifiedAt = Date.now();
+
+      recordModificationAudit(b.createdBy, "Brooder Shift-Out", `Shifted "${b.name}" out of Brooder ${oldBrooder.replace('B', '')} to floor pen`);
+      broadcastPartnerAlert("Brooder Shift-Out", `🏠 Shifted <b>${b.name}</b> out of <b>Brooder ${oldBrooder.replace('B', '')}</b> to floor pen.`);
+    } else {
+      if (oldBrooder === action) return alert(`"${b.name}" is already in Brooder ${action.replace('B', '')}.`);
+      const existingInDest = getActiveBrooderBatches().filter(x => x.brooderId === action);
+      const mergeNote = existingInDest.length > 0
+        ? ` (Merging alongside ${existingInDest.map(x => x.batch.name).join(', ')})`
+        : '';
+
+      if (!confirm(`Move "${b.name}" from Brooder ${oldBrooder.replace('B', '')} ➔ Brooder ${action.replace('B', '')}${mergeNote}?`)) return;
+
+      b.brooderId = action;
+      b.brooderShiftedOut = false;
+      b.lastModifiedBy = getBoundOperatorName();
+      b.lastModifiedAt = Date.now();
+
+      recordModificationAudit(b.createdBy, "Brooder Transfer", `Moved "${b.name}" from Brooder ${oldBrooder.replace('B', '')} ➔ Brooder ${action.replace('B', '')}${mergeNote}`);
+      broadcastPartnerAlert("Brooder Transfer", `🔄 Moved <b>${b.name}</b> from <b>Brooder ${oldBrooder.replace('B', '')}</b> ➔ <b>Brooder ${action.replace('B', '')}</b>${mergeNote}.`);
+    }
+
+    syncToLocalStorage();
+    renderBatches();
+    renderCommandCenter();
+    document.getElementById('editCenterModal').style.display = "none";
+
+    if (db) {
+      db.collection("batches").doc(id).update({
+        brooderId: b.brooderId,
+        brooderShiftedOut: b.brooderShiftedOut,
+        lastModifiedBy: b.lastModifiedBy,
+        lastModifiedAt: b.lastModifiedAt
+      }).catch(() => {});
+    }
   }
 
   function restoreSelectedBatchFromEditCenter() {
@@ -4350,6 +4660,9 @@
     b.chicksHatched = null;
     b.hatchRate = null;
     b.forceActive = true;
+    b.brooderId = null;
+    b.brooderAssignedAtMs = null;
+    b.brooderShiftedOut = false;
     b.lastModifiedBy = getBoundOperatorName();
     b.lastModifiedAt = Date.now();
 
@@ -4367,6 +4680,9 @@
         chicksHatched: null,
         hatchRate: null,
         forceActive: true,
+        brooderId: null,
+        brooderAssignedAtMs: null,
+        brooderShiftedOut: false,
         lastModifiedBy: b.lastModifiedBy,
         lastModifiedAt: b.lastModifiedAt
       }).catch(() => {});
@@ -4407,6 +4723,8 @@
     document.getElementById('editCenterModal').style.display = "none";
     document.getElementById('mortDate').value = toNormalizedISO(m.date);
     document.getElementById('mortCategory').value = m.category || "Chicks";
+    toggleMortBrooderRow();
+    document.getElementById('mortBrooderSelect').value = m.brooderId || "";
     document.getElementById('mortCount').value = m.dead;
     document.getElementById('mortReason').value = m.reason !== "-" ? m.reason : "";
     editingMortId = id;
@@ -4488,7 +4806,7 @@
   }
   function confirmDeleteMortality() {
     const id = document.getElementById('delMortSelect').value; if (!id || !confirm("Delete this mortality record?")) return;
-    mortality = mortality.filter(m => m.id !== id); syncToLocalStorage(); renderMortality(); renderLiveMetrics();
+    mortality = mortality.filter(m => m.id !== id); syncToLocalStorage(); renderMortality(); renderLiveMetrics(); renderCommandCenter();
     if (db) db.collection("mortality").doc(id).delete().catch(() => {});
     openDeleteCenterModal();
   }
